@@ -1,91 +1,179 @@
-# Fast Food POS System
+<div align="center">
 
-A multi-location Point of Sale system for the fast food industry. Monorepo built with
-TypeScript end-to-end: a Node/Express + PostgreSQL API with real-time updates, a web admin
-console, a kitchen display, and an offline-capable Windows POS terminal (Electron).
+<img src=".github/readme/banner.png" alt="Fast Food POS: orders, kitchen display and admin" width="100%">
 
-## Architecture
+### A multi-location point of sale for fast food, in TypeScript from end to end.
+
+A Node and Express API on PostgreSQL with real-time updates, a web admin console, a kitchen display, and a Windows POS
+terminal that keeps taking orders when the network drops.
+
+![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?style=for-the-badge&logo=typescript&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
+
+![Express](https://img.shields.io/badge/Express-4-000000?style=flat-square&logo=express&logoColor=white)
+![Socket.io](https://img.shields.io/badge/Socket.io-4-010101?style=flat-square&logo=socketdotio&logoColor=white)
+![Prisma](https://img.shields.io/badge/Prisma-5-2D3748?style=flat-square&logo=prisma&logoColor=white)
+![React](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black)
+![Vite](https://img.shields.io/badge/Vite-5-646CFF?style=flat-square&logo=vite&logoColor=white)
+![Electron](https://img.shields.io/badge/Electron-33-47848F?style=flat-square&logo=electron&logoColor=white)
+![zod](https://img.shields.io/badge/zod-3-3E67B1?style=flat-square&logo=zod&logoColor=white)
+![Status](https://img.shields.io/badge/status-in%20development-ff7a1a?style=flat-square)
+![Licence](https://img.shields.io/badge/licence-MIT-555?style=flat-square)
+
+</div>
+
+---
+
+## The pieces
+
+| | App | What it does |
+|---|---|---|
+| 🧾 | **POS terminal** (`apps/pos-desktop`) | Electron and React. Order entry with modifiers, mock checkout, and an offline order queue |
+| 👩‍🍳 | **Kitchen display** (`apps/kds-web`) | React. Live order tickets that move from open to ready as the kitchen works |
+| 🛠️ | **Admin console** (`apps/admin-web`) | React. Menu, inventory, employees and shifts |
+| ⚡ | **API** (`apps/server`) | Express REST API and a Socket.io gateway, with JWT sign-in for staff and PIN sign-in on paired devices |
+
+Every location is separate from day one: `Organization → Location → (Employees, Menu, Inventory, Orders)`.
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    pos["POS terminal<br>Electron"] -- "REST" --> api["API<br>Express + Socket.io"]
+    admin["Admin console<br>React"] -- "REST" --> api
+    api -- "Prisma" --> db[("PostgreSQL")]
+    api -- "live updates,<br>one room per location" --> kds["Kitchen display<br>React"]
+    api -- "live updates" --> pos
+    kds -- "advance status" --> api
+```
+
+## An order's life
+
+The POS creates orders; the kitchen display moves them on. Every change goes live to every screen paired with that
+location.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> OPEN: POS takes the order
+    OPEN --> IN_PROGRESS: kitchen starts it
+    IN_PROGRESS --> READY: kitchen finishes it
+    READY --> COMPLETED: handed over
+    OPEN --> CANCELLED
+    IN_PROGRESS --> CANCELLED
+```
+
+## Keeps working offline
+
+The terminal's Electron main process keeps a small JSON store (device pairing, the cached menu and a queue of pending
+orders) in the app's `userData` folder. When the API cannot be reached, orders are queued with a client-generated
+`clientRefId` and sent in order when the connection returns. The server de-duplicates on `clientRefId`, so a retry
+never creates a second order.
+
+```mermaid
+sequenceDiagram
+    participant T as POS terminal
+    participant Q as Local queue
+    participant A as API
+    T->>A: create order
+    A--xT: network down
+    T->>Q: queue it with a clientRefId
+    Note over T,Q: keeps taking orders
+    Q->>A: send queued orders, in order
+    A->>A: de-duplicate on clientRefId
+    A-->>T: confirmed
+```
+
+> [!NOTE]
+> The queue uses a JSON file rather than the originally planned `better-sqlite3`, to avoid native-module build
+> tooling on Windows. The queue and retry rules are the same; swapping in SQLite later only touches
+> `apps/pos-desktop/src/main/store.ts`.
+
+---
+
+## For developers
+
+<details open>
+<summary><b>Contents</b></summary>
+
+- [Repository layout](#repository-layout)
+- [Prerequisites](#prerequisites)
+- [Setup](#setup)
+- [Running](#running)
+- [Roadmap](#roadmap)
+
+</details>
+
+### Repository layout
 
 ```
 packages/
-  shared/     Shared TS types, zod schemas, and a typed API client
-  db/         Prisma schema, migrations, seed (source of truth for the data model)
-  ui/         Shared touch-friendly React component library
+  shared/      shared TypeScript types, zod schemas and a typed API client
+  db/          Prisma schema, migrations and seed (the source of truth for the data model)
+  ui/          shared touch-friendly React components
 apps/
-  server/     Express REST API + Socket.io gateway (JWT + device/PIN auth)
-  admin-web/  React (Vite) — menu / inventory / employee / shift management
-  kds-web/    React (Vite) — live kitchen display, real-time order tickets
-  pos-desktop/ Electron + React — order entry, offline order queue, mock checkout
+  server/      Express REST API and Socket.io gateway (JWT and device/PIN sign-in)
+  admin-web/   React (Vite): menu, inventory, employee and shift management
+  kds-web/     React (Vite): live kitchen display, real-time order tickets
+  pos-desktop/ Electron and React: order entry, offline order queue, mock checkout
 ```
 
-Data model is multi-location from day one: `Organization → Location → (Employees, Menu,
-Inventory, Orders)`.
+### Prerequisites
 
-## Prerequisites
+- **Node.js** 20 or newer (developed on 24 LTS)
+- **PostgreSQL** 17 on port 5432. `docker compose up -d` starts one from the included `docker-compose.yml`; a native
+  install works just as well, as long as the connection string in `.env` matches.
 
-- **Node.js** 20+ (developed on 24 LTS)
-- **PostgreSQL** 17 running locally on port 5432
-
-  A `docker-compose.yml` is provided (`docker compose up -d`) if you have Docker. This machine
-  couldn't run Docker (hardware virtualization is disabled in firmware), so PostgreSQL 17 was
-  installed natively instead — either approach works as long as the connection string in `.env`
-  matches.
-
-## Setup
+### Setup
 
 ```bash
-# 1. Copy env and adjust the DATABASE_URL / JWT_SECRET if needed
-cp .env.example .env
-
-# 2. Install all workspace dependencies
-npm install
-
-# 3. Create the schema and seed sample data
+cp .env.example .env      # adjust DATABASE_URL and JWT_SECRET if needed
+npm install               # every workspace
 npm run db:generate
 npm run db:migrate
-npm run db:seed
+npm run db:seed           # sample data, below
 ```
 
-Seed creates:
-- Org **Sample Burger Co.** with location **Downtown**
-- Admin login: `admin@example.com` / `password123`
-- Employee PIN: `1234` (Alex Cook)
-- A few menu items (Cheeseburger with a Size modifier, Fries) and one inventory item
+The seed creates:
 
-## Running
+| | |
+|---|---|
+| **Organisation** | Sample Burger Co., with the location Downtown |
+| **Admin sign-in** | `admin@example.com` / `password123` |
+| **Employee PIN** | `1234` (Alex Cook) |
+| **Menu** | A Cheeseburger with a Size modifier, Fries, and one inventory item |
+
+> [!CAUTION]
+> These are sample credentials for local development only. Change `JWT_SECRET` and never seed a real deployment
+> with them.
+
+### Running
 
 ```bash
-# API + admin-web + kds-web together
-npm run dev
+npm run dev                                 # API, admin console and kitchen display together
 
-# Individually
-npm run dev --workspace=apps/server      # http://localhost:4000
-npm run dev --workspace=apps/admin-web   # http://localhost:5173
-npm run dev --workspace=apps/kds-web     # http://localhost:5174
-npm run dev --workspace=apps/pos-desktop # Electron window (dev)
+npm run dev --workspace=apps/server         # http://localhost:4000
+npm run dev --workspace=apps/admin-web      # http://localhost:5173
+npm run dev --workspace=apps/kds-web        # http://localhost:5174
+npm run dev --workspace=apps/pos-desktop    # the Electron window
 ```
 
-`npm run db:studio` opens Prisma Studio to inspect the database.
+`npm run db:studio` opens Prisma Studio to look inside the database.
 
-## Order status flow
+### Roadmap
 
-Orders move `OPEN → IN_PROGRESS → READY → COMPLETED` (plus `CANCELLED`). The POS creates orders;
-the KDS advances them; changes broadcast live to every screen paired to that location via
-Socket.io (room per location).
+- ✅ Multi-location data model, menu with modifiers, inventory, employees and shifts
+- ✅ POS terminal with an offline queue, kitchen display, admin console
+- ✅ Live updates per location over Socket.io
+- ⬜ A real payment processor (payments are mocked today: cash or card recorded, no processor)
+- ⬜ Automatic stock depletion and low-stock alerts
+- ⬜ Reporting dashboards
+- ⬜ Fine-grained role permissions
+- ⬜ Receipt and kitchen printers
+- ⬜ A signed Windows installer
 
-## Offline support (pos-desktop)
-
-The Electron main process persists a small JSON store (device pairing, cached menu, and a queue
-of pending orders) in the app's userData directory. When the API is unreachable, orders are
-queued locally with a client-generated `clientRefId` and flushed in order when connectivity
-returns; the server deduplicates on `clientRefId` so retries never create duplicate orders.
-
-> Implementation note: the queue uses a JSON file rather than the originally-planned
-> `better-sqlite3` to avoid native-module build tooling on Windows. The queue + retry semantics
-> are unchanged. Swapping in SQLite later only touches `apps/pos-desktop/src/main/store.ts`.
-
-## Not yet built (planned milestones)
-
-Real payment processor, automatic inventory depletion / low-stock alerts, reporting dashboards,
-fine-grained role permissions, receipt/kitchen printers, and signed Windows installer packaging.
-Payments are currently mocked (cash/card recorded, no processor).
+<div align="center">
+<br>
+<sub>MIT licence. See <a href="LICENSE">LICENSE</a>.</sub>
+</div>
